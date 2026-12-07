@@ -279,11 +279,12 @@ function gen(o){
   const ck=g=='pérdida de grasa'?(di%2==0&&lv>0?'h':'l'):(g=='salud y tono'&&di%2==0?'l':null);
   if(ck){const c=cardio(di,ck);if(c)ex.push(c)}
   return{name:`Día ${di+1} · ${row.label}`,note:(tier==2?'Calentamiento: 5-8 min de cardio suave y movilidad. En el primer ejercicio haz 1-2 series de práctica con poco peso antes de las series de trabajo.':'Calentamiento: 5 min de movilidad articular o cardio suave y 1 serie de práctica con poco peso del primer ejercicio.')+(ex.length?'':' Con las restricciones del cliente no quedaron ejercicios para este día: agrégalos a mano.'),ex}});
+ govern(days,lv,g);
  const adj=[];
  if(inj.size)adj.push('Se evitaron ejercicios que cargan: '+[...inj].map(k=>INJN[k]).join(', ')+'.');
  if(ne.size)adj.push('Sin: '+[...ne].map(k=>EQN[k]||k).join(', ')+'.');
  const hasC=days.some(d=>d.ex.some(e=>e.m=='Cardio'));
- return{rest:'',split:P.name,msg:P.msg,weeks:4,note:planNote(P.name,g,lv,days.length,hasC),adj,days}}
+ return{rest:'',split:P.name,msg:P.msg,weeks:4,note:planNote(P.name,g,lv,days.length,hasC)+volLine(days,g,lv),adj,days}}
 function planNote(split,g,lv,nd,cardio){
  const s3=['2','2','1 o 2'][lv],L=[];
  L.push(`Plan de 4 semanas · ${split} · ${nd} días por semana.`);
@@ -315,6 +316,62 @@ function adapt(R0,o){
    const c=cands[0];used.add(c.es);log.push(`"${x.n}" → "${c.es}" (${w}).`);out.push({...x,m:GN[c.g],n:c.es})});
   d.ex=out});
  return{r:R,log,changed}}
+/* ===== REGULADOR DE VOLUMEN (criterios en los comentarios) =====
+ Fuentes: ACSM 2009 (2-3 días/sem en principiantes, 3-4 intermedios, 4-5 avanzados; multiarticulares primero; 2-3+ series por ejercicio),
+ Schoenfeld 2016/2017 (≥10 series semanales por músculo; entrenar cada músculo ≥2 veces por semana), Baz-Valle 2022 (12-20 series semanales
+ para hipertrofia en entrenados), Remmert/Pelland 2025 (rendimientos decrecientes por sesión: ~10-11 series por músculo), Krieger 2010 (2-3 series por ejercicio). */
+const CAPX=[6,7,8],CAPS=[16,21,26],CAPMIN=[55,70,80],PMS=[6,8,10];
+const WKFLOOR={hipertrofia:[8,10,12],fuerza:[6,8,10],'pérdida de grasa':[6,8,10],'salud y tono':[4,6,8]};
+const BIGM=['Pe','Es','Ho','Cu','Fe','Gl'];
+const MG=Object.fromEntries(Object.entries(GN).map(([k,v])=>[v,k]));
+const restSec=d=>{const m=String(d||'').match(/(\d+)(?:-(\d+))?\s*(min|s)/);if(!m)return 60;const v=(+m[1]+ +(m[2]||m[1]))/2;return m[3]=='min'?v*60:v};
+const exMin=x=>x.m=='Cardio'?(parseInt(x.r)||20):((+x.s||1)*(45+restSec(x.d)))/60;
+function muscleSets(ex){const o={};ex.forEach(x=>{if(x.m=='Cardio')return;const c=findEx(x.n);if(!c)return;const s=+x.s||1;c.gs.forEach((g,i)=>{o[g]=(o[g]||0)+s*(i==0?1:.5)})});return o}
+function govern(days,lv,g){
+ const lim=x=>x.m!='Cardio',few=days.length<=3,CX=CAPX[lv]+(few?1:0),CS=CAPS[lv]+(few?3:0),CM=CAPMIN[lv]+(few?10:0);
+ days.forEach(d=>{
+  const strength=()=>d.ex.filter(lim);
+  const tot=()=>strength().reduce((s,x)=>s+(+x.s||1),0),mins=()=>d.ex.reduce((s,x)=>s+exMin(x),0);
+  const pri=(x,i)=>{const c=findEx(x.n)||{},m=c.g,big=BIGM.includes(m);return(c.c?20:0)+(big?10:0)+(i==0?100:0)+(i<3?15:0)-(/s/.test(c.f||'')?0:0)};
+  let guard=60;
+  while(guard--&&(strength().length>CX||tot()>CS||mins()>CM)){
+   const L=strength().map((x,i)=>({x,i,p:pri(x,i)})).filter(o=>o.i>0).sort((a,b)=>a.p-b.p);
+   if(!L.length)break;
+   const over=strength().length>CX;
+   const cut=L.find(o=>(+o.x.s||1)>2);
+   if(!over&&cut){cut.x.s=String((+cut.x.s||1)-1)}else{const v=L[0];d.ex.splice(d.ex.indexOf(v.x),1)}}
+  // tope por músculo por sesión
+  const bym={};strength().forEach(x=>{const c=findEx(x.n);if(c)(bym[c.g]=bym[c.g]||[]).push(x)});
+  Object.values(bym).forEach(a=>{let t=a.reduce((s,x)=>s+(+x.s||1),0);for(let k=a.length-1;t>PMS[lv]&&k>=0;k--){while((+a[k].s||1)>2&&t>PMS[lv]){a[k].s=String(+a[k].s-1);t--}}})});
+ // piso semanal por músculo grande: sube series donde hay espacio
+ const fl=(WKFLOOR[g]||WKFLOOR.hipertrofia)[lv];
+ BIGM.forEach(m=>{let guard=30;const wk=()=>days.reduce((s,d)=>s+(muscleSets(d.ex)[m]||0),0);
+  while(guard--&&wk()<fl){let done=false;
+   const cand=[];days.forEach(d=>{const st=d.ex.filter(lim);const t=st.reduce((s,x)=>s+(+x.s||1),0);const ms=muscleSets(d.ex)[m]||0;
+    if(t>=CS||mins2(d)>=CM-3)return;
+    st.forEach((x,i)=>{const c=findEx(x.n);if(!c||c.g!=m)return;const s=+x.s||1,mx=c.c?(g=='fuerza'?5:4):3;if(s<mx&&ms<PMS[lv])cand.push({x,s,i,t})})});
+   cand.sort((a,b)=>a.t-b.t||a.s-b.s||a.i-b.i);
+   if(cand.length){cand[0].x.s=String(cand[0].s+1);done=true}
+   if(!done)break}});
+ function mins2(d){return d.ex.reduce((s,x)=>s+exMin(x),0)}
+ return days}
+function volResumen(days){const o={};days.forEach(d=>{const m=muscleSets(d.ex);Object.entries(m).forEach(([k,v])=>{if(k!='Ca')o[k]=(o[k]||0)+v})});return o}
+
+function volLine(days,g,lv){const v=volResumen(days),big=BIGM.filter(m=>v[m]!=null);if(big.length<3)return'';const r=x=>Math.round(x);
+ const fl=(WKFLOOR[g]||WKFLOOR.hipertrofia)[lv],txt=BIGM.concat(['Bi','Tr','Pa','Co']).filter(m=>v[m]).map(m=>GN[m]+' '+r(v[m])).join(' · ');
+ return`\nVolumen semanal (series por músculo): ${txt}. Guía basada en evidencia: de ${fl} a 20 series por semana en los músculos grandes, repartidas en 2 o más días. En cada sesión se limita el número de ejercicios y series para que todas se hagan con buena calidad.`}
+/* Cuadro de revisión del volumen para el entrenador: valida cualquier rutina (generada o editada a mano) */
+function volBox(R,G){G=G||{};const g=WKFLOOR[G.goal]?G.goal:'hipertrofia',lv=Math.max(0,LV.indexOf(G.level)),fl=WKFLOOR[g][lv];
+ const days=(R&&R.days)||[];if(!days.length)return'';const v=volResumen(days),fq={};
+ days.forEach(d=>{const seen=new Set();d.ex.forEach(x=>{const c=findEx(x.n);if(c&&c.g!='Ca'&&!seen.has(c.g)){seen.add(c.g);fq[c.g]=(fq[c.g]||0)+1}})});
+ const rows=BIGM.concat(['Bi','Tr','Pa','Co']).filter(m=>v[m]).map(m=>{const big=BIGM.includes(m),x=Math.round(v[m]*10)/10,lo=big?fl:Math.round(fl/2),hi=big?20:12,f=fq[m]||0;
+  const st=x<lo?['r','Bajo (guía '+lo+'-'+hi+')']:x>hi?['w','Alto (guía '+lo+'-'+hi+')']:['g','Dentro de la guía'];
+  const fr=big&&f<2&&days.length>=3?' · <span class="mut">solo '+f+' día: ideal 2 o más</span>':'';
+  return`<div style="display:flex;gap:8px;align-items:center;margin:3px 0"><span style="min-width:90px">${GN[m]}</span><b style="min-width:34px">${x}</b><span class="tg ${st[0]}">${st[1]}</span>${fr}</div>`}).join('');
+ const mx=days.map(d=>{const st=d.ex.filter(x=>x.m!='Cardio');return{n:st.length,s:st.reduce((a,x)=>a+(+x.s||1),0),m:Math.round(d.ex.reduce((a,x)=>a+exMin(x),0))}});
+ const wmx=Math.max(...mx.map(a=>a.n)),wsx=Math.max(...mx.map(a=>a.s)),wmin=Math.max(...mx.map(a=>a.m));
+ const warn=wmx>CAPX[lv]+1||wsx>CAPS[lv]+3||wmin>CAPMIN[lv]+10?`<div class="alert" style="margin:6px 0">Alguna sesión pasa lo recomendado para este nivel (${CAPX[lv]} ejercicios, ${CAPS[lv]} series, ${CAPMIN[lv]} min aprox.). Más trabajo por sesión rinde cada vez menos y aumenta la fatiga.</div>`:'';
+ return`<details class="box"><summary><b>Revisión de volumen</b> <span class="mut">· series duras por semana (músculo principal = 1, secundario = ½)</span></summary>${warn}<div style="margin-top:6px">${rows||'<span class="mut">Sin ejercicios de pesas todavía.</span>'}</div><div class="mut" style="margin-top:8px;line-height:1.45">Sesión más larga: ${wmx} ejercicios · ${wsx} series · ≈ ${wmin} min.<br>Criterios: 10-20 series semanales por músculo grande (Schoenfeld 2017; Baz-Valle 2022), cada músculo al menos 2 veces por semana (Schoenfeld 2016), 2-4 series por ejercicio con los multiarticulares primero (ACSM 2009; Krieger 2010), y tope por sesión por rendimientos decrecientes (Remmert 2025). Ajustado a tu cliente: nivel ${LV[lv]}, objetivo ${g}.</div></details>`}
 
 /* ===== PLANES (mensual, trimestral…) ===== */
 const PTYPES=[['mensual','Mensual',1],['trimestral','Trimestral',3],['semestral','Semestral',6],['anual','Anual',12],['cortesia','Cortesía / colaboración',0]];
@@ -1475,7 +1532,7 @@ const restr=()=>{if(!(tab=='c'&&cur))return'';const a=realInj(cur).map(k=>INJN[k
 function work(){const T=tab=='c';return`<div class="box"><b>${T?'Crear o editar rutina':'Crear o editar plantilla'}</b><div class="row">${sel('goal',opts(Object.keys(GOALS),G0.goal))}${sel('level',opts(LV,G0.level))}${sel('sex',opts(SEX,G0.sex))}${sel('days',opts([2,3,4,5,6],G0.days))}${sel('place',optP(G0.place))}${sel('split',optS(SPLITS,G0.split))}</div><div class="row"><button class="pri" data-a="gen">Generar automática</button><button data-a="blank">Crear en blanco</button>${T?`<select id="tp"><option value="">Cargar plantilla…</option>${tpls.map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select><button data-a="lt">Cargar</button>`:''}</div>${restr()}<p class="mut" style="margin:10px 0 0">Cada clic en Generar crea una rutina distinta${T&&cur?' y evita repetir los ejercicios de las últimas rutinas de este cliente':''}. ${T&&cur?'Al cargar una plantilla se cambian los ejercicios que no le convienen (lesión, equipo o lugar). ':''}Siempre puedes editarla antes de guardar.</p>
 <details style="margin-top:8px"><summary class="mut">Cómo decide el generador</summary><div class="mut" style="margin-top:6px">• Volumen semanal por músculo según el nivel (principiante 8-10 series para los grandes, intermedio 12-14, avanzado 16-18) y repartido entre los días en que se entrena.<br>• Repeticiones y descansos según objetivo: fuerza 3-5 reps y 2-3 min en los básicos; hipertrofia 6-12 en básicos y 10-15 en aislamiento; pérdida de grasa 10-20 reps con descansos cortos y cardio al final; salud y tono 10-15 reps.<br>• Primero ejercicios compuestos y después aislamiento. Si un músculo se entrena dos veces por semana, un día es más pesado y el otro más ligero.<br>• Mujeres: más volumen de glúteo, cuádriceps y femoral. Hombres: más pecho, espalda y hombro. Otro: reparto equilibrado.<br>• Lesiones activas y equipo que no tiene el cliente: se excluyen los ejercicios que no le convienen (reglas generales; revísalas siempre).<br>• Las notas del plan explican las 4 semanas en lenguaje sencillo.<br>• Los ejercicios se eligen al azar solo entre opciones equivalentes y no se repiten dentro de la rutina.</div></details></div>`+(R?`<div class="box row"><input id="rn" value="${esc(rname)}" placeholder="Nombre, ej. Fuerza semanas 1-4"><button class="pri" data-a="save">${rid?'Guardar cambios':T?'Guardar en el perfil del cliente':'Guardar plantilla'}</button>${T&&cur?'<button data-a="adapt">Adaptar a este cliente</button>':''}</div><div id="ed">${editor()}</div>`:'')}
 const rowH=(e,i,k)=>`<div class="rw"><span class="tc">${thumb(e.n)}</span>${[['m','Músculo'],['n','Ejercicio'],['s','Ser.'],['r','Reps'],['d','Desc.']].map(([f,p])=>`<input ${f=='n'?'list="dl" ':''}${f=='m'?'class="m" ':''}data-d="${i}" data-x="${k}" data-f="${f}" value="${esc(e[f]||'')}" placeholder="${p}">`).join('')}<button data-a="delE" data-d="${i}" data-x="${k}">×</button><input class="nt" data-d="${i}" data-x="${k}" data-f="t" value="${esc(e.t||'')}" placeholder="Nota (peso, tempo, técnica)"></div>`;
-const editor=()=>(arr(R.adj).length?`<div class="alert"><b>Ajustes automáticos</b> <span class="mut">(solo los ves tú)</span><br>${R.adj.map(esc).join('<br>')}</div>`:'')+`<div class="box"><label class="mut">Notas generales de la rutina (las ve el cliente)</label><textarea data-f="note" rows="12">${esc(R.note||'')}</textarea><div class="row"><div><label class="mut">Descanso general (opcional)</label><input data-f="rest" value="${esc(R.rest||'')}"></div></div>${R.split?`<p class="mut" style="margin:8px 0 0">División usada: ${esc(R.split)}</p>`:''}</div>`+dayPills()+R.days.map((d,i)=>i!=eday?'':`<div class="day"><div class="dh"><input data-d="${i}" data-f="name" value="${esc(d.name)}"><button data-a="delD" data-d="${i}">Quitar día</button></div><div style="padding:6px 10px 0"><input data-d="${i}" data-f="note" value="${esc(d.note||'')}" placeholder="Nota del día (calentamiento, indicaciones)"></div>${d.ex.map((e,k)=>rowH(e,i,k)).join('')}<div style="padding:6px 10px"><button data-a="addE" data-d="${i}">+ Ejercicio</button></div></div>`).join('')+`<button data-a="addD" style="margin-bottom:12px">+ Día</button>`;
+const editor=()=>volBox(R,typeof G0!='undefined'?G0:null)+(arr(R.adj).length?`<div class="alert"><b>Ajustes automáticos</b> <span class="mut">(solo los ves tú)</span><br>${R.adj.map(esc).join('<br>')}</div>`:'')+`<div class="box"><label class="mut">Notas generales de la rutina (las ve el cliente)</label><textarea data-f="note" rows="12">${esc(R.note||'')}</textarea><div class="row"><div><label class="mut">Descanso general (opcional)</label><input data-f="rest" value="${esc(R.rest||'')}"></div></div>${R.split?`<p class="mut" style="margin:8px 0 0">División usada: ${esc(R.split)}</p>`:''}</div>`+dayPills()+R.days.map((d,i)=>i!=eday?'':`<div class="day"><div class="dh"><input data-d="${i}" data-f="name" value="${esc(d.name)}"><button data-a="delD" data-d="${i}">Quitar día</button></div><div style="padding:6px 10px 0"><input data-d="${i}" data-f="note" value="${esc(d.note||'')}" placeholder="Nota del día (calentamiento, indicaciones)"></div>${d.ex.map((e,k)=>rowH(e,i,k)).join('')}<div style="padding:6px 10px"><button data-a="addE" data-d="${i}">+ Ejercicio</button></div></div>`).join('')+`<button data-a="addD" style="margin-bottom:12px">+ Día</button>`;
 const dayPills=()=>{if(eday>=R.days.length)eday=0;return`<div class="sp">${R.days.map((d,i)=>`<button class="${i==eday?'on':''}" data-a="eday" data-d="${i}"><b>${esc(d.name||'Día '+(i+1))}</b><small>${d.ex.length} ejercicios</small></button>`).join('')}</div>`};
 const redraw=()=>{$('#ed').innerHTML=editor()};
 const libView=()=>`<div class="box"><b>Biblioteca de ejercicios</b> <span class="mut" id="lcount"></span><p class="mut" style="margin:6px 0 0">Toca un ejercicio para ver las fotos de inicio y fin y su nombre en inglés. Imágenes de la base abierta free-exercise-db (dominio público).</p><div class="row"><input id="lq" placeholder="Buscar por nombre en español o inglés" value="${esc(libQ)}"><select id="lg"><option value="">Todos los músculos</option>${Object.keys(GN).map(k=>`<option value="${k}"${k==libG?' selected':''}>${GN[k]}</option>`).join('')}</select><select id="lt">${optS([['','Todos los lugares'],['0','Casa, sin equipo'],['1','Casa con mancuernas o bandas'],['2','Gimnasio (todo)']],libT)}</select></div></div><div class="lgrid" id="lgrid"></div>`;
